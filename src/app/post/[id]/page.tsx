@@ -12,8 +12,11 @@ import {
   Flag,
   Trash2,
   Handshake,
+  EyeOff,
+  Ban,
+  Shield,
 } from "lucide-react";
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -22,10 +25,17 @@ import { StatusBadge, TypeBadge } from "@/components/badges";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { SmartMatchSection } from "@/components/smart-match-card";
 import { ClaimModal } from "@/components/claim-modal";
+import { ReportModal } from "@/components/report-modal";
 import { findSmartMatches } from "@/lib/smart-match";
 import { supabase } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { COMMUNITY_POSTS, COMMUNITY_PROFILES } from "@/lib/community-posts";
+import {
+  isPostDeletedLocally,
+  isPostHiddenLocally,
+  subscribeAdminStore,
+  type ReportTargetType,
+} from "@/lib/admin-store";
 import {
   CATEGORY_EMOJI,
   CATEGORY_LABEL,
@@ -62,9 +72,29 @@ function PostDetailContent() {
   const id = params?.id as string;
   const router = useRouter();
   const qc = useQueryClient();
-  const { userId, isAdmin } = useAuth();
+  const {
+    userId,
+    profile: myProfile,
+    user: myUser,
+    effectiveIsAdmin,
+    isSuspended,
+    suspendedInfo,
+  } = useAuth();
+  const isAdmin = effectiveIsAdmin;
   const [message, setMessage] = useState("");
   const [showClaimModal, setShowClaimModal] = useState(false);
+  const [adminTick, setAdminTick] = useState(0);
+  const [reportTarget, setReportTarget] = useState<{
+    targetType: ReportTargetType;
+    targetId: string;
+    targetTitle: string;
+    targetOwnerId?: string | null;
+    targetOwnerName?: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    return subscribeAdminStore(() => setAdminTick((v) => v + 1));
+  }, []);
 
   const { data, isLoading } = useQuery({
     queryKey: ["post", id],
@@ -131,6 +161,7 @@ function PostDetailContent() {
   const addComment = useMutation({
     mutationFn: async () => {
       if (!userId) throw new Error("กรุณาเข้าสู่ระบบก่อนแสดงความคิดเห็น");
+      if (isSuspended) throw new Error("บัญชีของคุณถูกระงับ ไม่สามารถแสดงความคิดเห็นได้");
       const { error } = await supabase
         .from("comments")
         .insert({ post_id: id, user_id: userId, message: message.trim() });
@@ -156,19 +187,24 @@ function PostDetailContent() {
     onError: (e: Error) => toast.error(e.message),
   });
 
-  const report = useMutation({
-    mutationFn: async () => {
-      if (!userId) throw new Error("กรุณาเข้าสู่ระบบก่อนรายงาน");
-      const reason = window.prompt("เหตุผลในการรายงานประกาศนี้");
-      if (!reason) return;
-      const { error } = await supabase
-        .from("reports")
-        .insert({ post_id: id, reporter_id: userId, reason });
-      if (error) throw error;
-      toast.success("ส่งรายงานให้แอดมินแล้ว");
-    },
-    onError: (e: Error) => toast.error(e.message),
-  });
+  function openReport(target: {
+    targetType: ReportTargetType;
+    targetId: string;
+    targetTitle: string;
+    targetOwnerId?: string | null;
+    targetOwnerName?: string | null;
+  }) {
+    if (!userId) {
+      toast.error("กรุณาเข้าสู่ระบบก่อนส่งรายงาน");
+      router.push("/auth");
+      return;
+    }
+    setReportTarget(target);
+  }
+
+  void adminTick;
+  const hiddenByAdmin = id ? isPostHiddenLocally(id) : false;
+  const deletedByAdmin = id ? isPostDeletedLocally(id) : false;
 
   if (isLoading) {
     return (
@@ -187,6 +223,32 @@ function PostDetailContent() {
 
   const { post, profile } = data;
   const isOwner = userId === post.user_id;
+
+  if ((deletedByAdmin || hiddenByAdmin || post.is_hidden) && !isAdmin && !isOwner) {
+    return (
+      <AppShell hideTabs>
+        <div className="px-6 py-20 text-center space-y-4">
+          <div className="size-16 rounded-3xl bg-amber-500/15 text-amber-600 dark:text-amber-400 mx-auto flex items-center justify-center">
+            <EyeOff className="size-8" />
+          </div>
+          <h2 className="text-lg font-bold">
+            {deletedByAdmin ? "ประกาศนี้ถูกลบโดยผู้ดูแลระบบ" : "ประกาศนี้ถูกซ่อนชั่วคราว"}
+          </h2>
+          <p className="text-[13px] text-muted-foreground">
+            เนื้อหานี้ไม่สามารถเข้าถึงได้ในขณะนี้ตามนโยบายชุมชน
+          </p>
+          <button
+            type="button"
+            onClick={() => router.back()}
+            className="inline-flex h-11 px-6 rounded-xl bg-primary text-primary-foreground text-[13.5px] font-semibold items-center justify-center cursor-pointer"
+          >
+            ย้อนกลับ
+          </button>
+        </div>
+      </AppShell>
+    );
+  }
+
   const smartMatches = post ? findSmartMatches(post, allPosts) : [];
 
   const happened = new Date(post.happened_at).toLocaleString("th-TH", {
@@ -218,7 +280,15 @@ function PostDetailContent() {
         <div className="absolute top-4 right-4 flex items-center gap-2">
           <ThemeToggle />
           <button
-            onClick={() => report.mutate()}
+            onClick={() =>
+              openReport({
+                targetType: "post",
+                targetId: post.id,
+                targetTitle: post.title,
+                targetOwnerId: post.user_id,
+                targetOwnerName: profile?.display_name ?? null,
+              })
+            }
             className="size-10 rounded-full bg-surface/90 backdrop-blur flex items-center justify-center shadow-[var(--shadow-card)] cursor-pointer hover:bg-surface"
             aria-label="รายงานโพสต์"
           >
@@ -228,6 +298,26 @@ function PostDetailContent() {
       </div>
 
       <div className="px-4 pt-5 space-y-5">
+        {(deletedByAdmin || hiddenByAdmin || post.is_hidden) && (
+          <div className="rounded-2xl bg-amber-500/15 border border-amber-500/40 p-3.5 flex items-center justify-between gap-3 text-[12.5px]">
+            <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300 font-medium">
+              <EyeOff className="size-4 shrink-0" />
+              <span>
+                {deletedByAdmin
+                  ? "ประกาศนี้ถูกลบโดยผู้ดูแลระบบ (มองเห็นเฉพาะเจ้าของ/แอดมิน)"
+                  : "ประกาศนี้ถูกซ่อนจากหน้าฟีด (มองเห็นเฉพาะเจ้าของ/แอดมิน)"}
+              </span>
+            </div>
+            {isAdmin && (
+              <Link
+                href="/admin"
+                className="shrink-0 text-[11.5px] font-semibold text-primary underline flex items-center gap-1"
+              >
+                <Shield className="size-3.5" /> จัดการ
+              </Link>
+            )}
+          </div>
+        )}
         <div>
           <div className="flex flex-wrap gap-1.5 items-center">
             <TypeBadge type={post.type} />
@@ -358,12 +448,33 @@ function PostDetailContent() {
               ความน่าเชื่อถือ ★ {Number(profile?.reputation ?? 5).toFixed(1)}
             </p>
           </div>
-          <Link
-            href="/profile"
-            className="text-[12.5px] font-medium text-primary border border-primary/30 px-3 py-1.5 rounded-full"
-          >
-            โปรไฟล์
-          </Link>
+          <div className="flex items-center gap-2">
+            {!isOwner && (
+              <button
+                type="button"
+                onClick={() =>
+                  openReport({
+                    targetType: "profile",
+                    targetId: post.user_id,
+                    targetTitle: `โปรไฟล์: ${profile?.display_name ?? "ผู้ใช้งาน"}`,
+                    targetOwnerId: post.user_id,
+                    targetOwnerName: profile?.display_name ?? null,
+                  })
+                }
+                className="size-8 rounded-full border border-border flex items-center justify-center text-muted-foreground hover:text-destructive hover:border-destructive/40 cursor-pointer"
+                aria-label="รายงานโปรไฟล์"
+                title="รายงานโปรไฟล์"
+              >
+                <Flag className="size-3.5" />
+              </button>
+            )}
+            <Link
+              href="/profile"
+              className="text-[12.5px] font-medium text-primary border border-primary/30 px-3 py-1.5 rounded-full"
+            >
+              โปรไฟล์
+            </Link>
+          </div>
         </section>
 
         {/* Coordination & Comments */}
@@ -402,44 +513,72 @@ function PostDetailContent() {
                   <p className="text-[13.5px] mt-1 text-foreground/90 whitespace-pre-line">
                     {c.message}
                   </p>
-                  {(c.user_id === userId || isAdmin) && (
-                    <button
-                      onClick={async () => {
-                        await supabase.from("comments").delete().eq("id", c.id);
-                        void qc.invalidateQueries({ queryKey: ["comments", id] });
-                      }}
-                      className="mt-1 text-[11.5px] text-destructive flex items-center gap-1 cursor-pointer"
-                    >
-                      <Trash2 className="size-3" /> ลบ
-                    </button>
-                  )}
+                  <div className="mt-1 flex items-center gap-3">
+                    {(c.user_id === userId || isAdmin) && (
+                      <button
+                        onClick={async () => {
+                          await supabase.from("comments").delete().eq("id", c.id);
+                          void qc.invalidateQueries({ queryKey: ["comments", id] });
+                        }}
+                        className="text-[11.5px] text-destructive flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="size-3" /> ลบ
+                      </button>
+                    )}
+                    {c.user_id !== userId && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openReport({
+                            targetType: "comment",
+                            targetId: c.id,
+                            targetTitle: `คอมเมนต์ในประกาศ: ${post.title}`,
+                            targetOwnerId: c.user_id,
+                            targetOwnerName: c.profile?.display_name ?? null,
+                          })
+                        }
+                        className="text-[11.5px] text-muted-foreground hover:text-destructive flex items-center gap-1 cursor-pointer"
+                      >
+                        <Flag className="size-3" /> รายงาน
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
           </div>
 
           {userId ? (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (message.trim()) addComment.mutate();
-              }}
-              className="mt-3 flex items-center gap-2"
-            >
-              <input
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                placeholder="พิมพ์ข้อความแจ้งเบาะแสหรือนัดหมาย..."
-                className="flex-1 px-4 h-11 rounded-xl bg-surface border border-border text-[14px] focus:outline-none focus:border-primary text-foreground"
-              />
-              <button
-                type="submit"
-                className="size-11 rounded-xl bg-primary text-primary-foreground flex items-center justify-center cursor-pointer shadow-sm"
-                aria-label="ส่งข้อความ"
+            isSuspended ? (
+              <div className="mt-3 rounded-xl bg-destructive/10 border border-destructive/30 p-3 flex items-center gap-2 text-[12.5px] text-destructive">
+                <Ban className="size-4 shrink-0" />
+                <span>
+                  บัญชีของคุณถูกระงับชั่วคราว ({suspendedInfo?.reason || "ละเมิดข้อตกลง"}) ไม่สามารถแสดงความคิดเห็นได้
+                </span>
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (message.trim()) addComment.mutate();
+                }}
+                className="mt-3 flex items-center gap-2"
               >
-                <Send className="size-5" />
-              </button>
-            </form>
+                <input
+                  value={message}
+                  onChange={(e) => setMessage(e.target.value)}
+                  placeholder="พิมพ์ข้อความแจ้งเบาะแสหรือนัดหมาย..."
+                  className="flex-1 px-4 h-11 rounded-xl bg-surface border border-border text-[14px] focus:outline-none focus:border-primary text-foreground"
+                />
+                <button
+                  type="submit"
+                  className="size-11 rounded-xl bg-primary text-primary-foreground flex items-center justify-center cursor-pointer shadow-sm"
+                  aria-label="ส่งข้อความ"
+                >
+                  <Send className="size-5" />
+                </button>
+              </form>
+            )
           ) : (
             <Link
               href="/auth"
@@ -461,6 +600,23 @@ function PostDetailContent() {
             void qc.invalidateQueries({ queryKey: ["comments", id] });
           }}
           onClose={() => setShowClaimModal(false)}
+        />
+      )}
+
+      {/* Report Modal */}
+      {reportTarget && userId && (
+        <ReportModal
+          targetType={reportTarget.targetType}
+          targetId={reportTarget.targetId}
+          targetTitle={reportTarget.targetTitle}
+          targetOwnerId={reportTarget.targetOwnerId}
+          targetOwnerName={reportTarget.targetOwnerName}
+          postId={id}
+          reporterId={userId}
+          reporterName={
+            myProfile?.display_name || myUser?.email?.split("@")[0] || "ผู้ใช้งาน"
+          }
+          onClose={() => setReportTarget(null)}
         />
       )}
     </AppShell>

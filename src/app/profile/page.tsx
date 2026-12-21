@@ -24,6 +24,7 @@ import {
   Shield,
   Bell,
   Eye,
+  Ban,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -34,6 +35,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { useAuth, clearLocalActiveUser, setLocalActiveUser, getLocalActiveUser } from "@/hooks/use-auth";
 import { supabase } from "@/lib/supabase/client";
 import { initialsOf } from "@/lib/domain";
+import { readAdminStore, subscribeAdminStore } from "@/lib/admin-store";
 
 const AVATAR_OPTIONS = [
   "👨‍💼", "👩‍🎓", "🧑‍💻", "👧", "👮‍♂️", "🧑‍🍳",
@@ -42,8 +44,28 @@ const AVATAR_OPTIONS = [
 
 export default function ProfilePage() {
   const router = useRouter();
-  const { profile, session, userId, loading, refreshAuth } = useAuth();
+  const {
+    profile,
+    session,
+    userId,
+    loading,
+    refreshAuth,
+    isSuspended,
+    suspendedInfo,
+  } = useAuth();
   const [tab, setTab] = useState<"active" | "closed">("active");
+  const [pendingReportsCount, setPendingReportsCount] = useState(0);
+
+  useEffect(() => {
+    const sync = () => {
+      const store = readAdminStore();
+      setPendingReportsCount(
+        store.reports.filter((r) => r.status === "open" || r.status === "reviewing").length
+      );
+    };
+    sync();
+    return subscribeAdminStore(sync);
+  }, []);
 
   // Modals state
   const [showEditProfileModal, setShowEditProfileModal] = useState(false);
@@ -154,6 +176,21 @@ export default function ProfilePage() {
         </div>
       </section>
 
+      {/* แบนเนอร์แจ้งเตือนหากบัญชีถูกระงับ */}
+      {isSuspended && suspendedInfo && (
+        <section className="px-4 mt-4">
+          <div className="rounded-2xl bg-destructive/10 border border-destructive/30 p-3.5 flex items-start gap-2.5 text-[13px] text-destructive">
+            <Ban className="size-4 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">บัญชีของคุณถูกระงับชั่วคราว</p>
+              <p className="text-[12px] opacity-90 mt-0.5">
+                เหตุผล: {suspendedInfo.reason}
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* เมนูการตั้งค่า 3 แถว (สามารถคลิกได้จริง) */}
       <section className="px-4 mt-5 space-y-2">
         <Row
@@ -174,6 +211,29 @@ export default function ProfilePage() {
           badge="ความปลอดภัย"
           onClick={() => setShowPrivacyModal(true)}
         />
+        <Link
+          href="/admin"
+          className="w-full flex items-center justify-between bg-surface border border-primary/30 rounded-xl px-4 py-3.5 text-[14px] font-medium cursor-pointer hover:border-primary hover:bg-primary-soft/25 transition active:scale-[0.99]"
+        >
+          <div className="flex items-center gap-3">
+            <span className="p-1 rounded-lg bg-primary-soft text-primary">
+              <Shield className="size-4" />
+            </span>
+            <span>ศูนย์ผู้ดูแลระบบ (Admin)</span>
+          </div>
+          <div className="flex items-center gap-2">
+            {pendingReportsCount > 0 ? (
+              <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-destructive text-destructive-foreground">
+                รอตรวจ {pendingReportsCount}
+              </span>
+            ) : (
+              <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-primary-soft text-primary">
+                ผู้ดูแล
+              </span>
+            )}
+            <ChevronRight className="size-4 text-muted-foreground" />
+          </div>
+        </Link>
       </section>
 
       {/* รายการประกาศของฉัน */}

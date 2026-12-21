@@ -48,7 +48,7 @@ const HUES: Record<Category, number> = {
 export default function NewPostPage() {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const { userId, loading } = useAuth();
+  const { userId, loading, isSuspended, suspendedInfo } = useAuth();
   const [type, setType] = useState<PostType>("lost");
   const [category, setCategory] = useState<Category>("electronics");
   const [title, setTitle] = useState("");
@@ -89,6 +89,10 @@ export default function NewPostPage() {
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!userId) return;
+    if (isSuspended) {
+      toast.error(`บัญชีของคุณถูกระงับ: ${suspendedInfo?.reason || "ไม่สามารถสร้างประกาศได้"}`);
+      return;
+    }
     setBusy(true);
     try {
       const { data, error } = await supabase

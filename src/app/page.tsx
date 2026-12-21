@@ -1,16 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { MapPin, Sparkles, LogIn, LayoutList, Map as MapIcon } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "@/components/app-shell";
 import { PostCard } from "@/components/post-card";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { supabase } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { COMMUNITY_POSTS } from "@/lib/community-posts";
+import { filterVisiblePosts, subscribeAdminStore } from "@/lib/admin-store";
 import {
   CATEGORIES,
   CATEGORY_EMOJI,
@@ -42,6 +43,13 @@ export default function FeedPage() {
   const [category, setCategory] = useState<Category | "all">("all");
   const [viewMode, setViewMode] = useState<"list" | "map">("list");
   const { profile, session } = useAuth();
+  const qc = useQueryClient();
+
+  useEffect(() => {
+    return subscribeAdminStore(() => {
+      void qc.invalidateQueries({ queryKey: ["posts"] });
+    });
+  }, [qc]);
 
   const { data: posts = [], isLoading } = useQuery({
     queryKey: ["posts", filter, category],
@@ -55,7 +63,9 @@ export default function FeedPage() {
       if (filter !== "all") q = q.eq("type", filter);
       if (category !== "all") q = q.eq("category", category);
       const { data, error } = await q;
-      if (error) throw error;
+      if (error) {
+        console.warn("Posts fetch notice:", error.message);
+      }
 
       // Filter community posts
       const filteredCommunity = COMMUNITY_POSTS.filter((p) => {
@@ -64,8 +74,8 @@ export default function FeedPage() {
         return true;
       });
 
-      // Combine user's Supabase posts + community posts
-      return [...(data || []), ...filteredCommunity];
+      // Combine user's Supabase posts + community posts and hide admin-hidden/deleted ones
+      return filterVisiblePosts([...(data || []), ...filteredCommunity]);
     },
   });
 

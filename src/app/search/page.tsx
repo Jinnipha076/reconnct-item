@@ -21,6 +21,7 @@ import { PostCard } from "@/components/post-card";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { supabase } from "@/lib/supabase/client";
 import { COMMUNITY_POSTS } from "@/lib/community-posts";
+import { filterVisiblePosts, subscribeAdminStore } from "@/lib/admin-store";
 import {
   CATEGORIES,
   CATEGORY_EMOJI,
@@ -97,10 +98,12 @@ export default function SearchPage() {
 function SearchContent() {
   const [q, setQ] = useState("");
   const [now, setNow] = useState(0);
+  const [adminTick, setAdminTick] = useState(0);
   const [showFiltersModal, setShowFiltersModal] = useState(false);
 
   useEffect(() => {
     setNow(Date.now());
+    return subscribeAdminStore(() => setAdminTick((v) => v + 1));
   }, []);
 
   // Filters State
@@ -238,7 +241,7 @@ function SearchContent() {
     const term = q.trim().toLowerCase();
     const currentMs = now || 0;
 
-    return rawPosts
+    return filterVisiblePosts(rawPosts)
       .filter((post) => {
         // 1. Text Search Filter (Title, description, location_text, marks)
         if (term) {
@@ -325,6 +328,7 @@ function SearchContent() {
     sortBy,
     userLocation,
     now,
+    adminTick,
   ]);
 
   function handleSearchSubmit(e: React.FormEvent) {

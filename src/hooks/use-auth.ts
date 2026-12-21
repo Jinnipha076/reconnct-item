@@ -4,6 +4,13 @@ import { useEffect, useState, useCallback } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase/client";
 import type { ProfileRow } from "@/lib/domain";
+import {
+  getSuspendedInfo,
+  isDemoAdminEnabled,
+  setDemoAdminEnabled,
+  subscribeAdminStore,
+  type SuspendedUserInfo,
+} from "@/lib/admin-store";
 
 export interface LocalUser {
   id: string;
@@ -46,10 +53,22 @@ export function useAuth() {
   const [loading, setLoading] = useState(true);
   const [profile, setProfile] = useState<ProfileRow | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [isDemoAdmin, setIsDemoAdmin] = useState(false);
+  const [suspendedInfo, setSuspendedInfo] = useState<SuspendedUserInfo | null>(null);
   const [authVersion, setAuthVersion] = useState(0);
 
   const refreshAuth = useCallback(() => {
     setAuthVersion((v) => v + 1);
+  }, []);
+
+  const enableDemoAdmin = useCallback(() => {
+    setDemoAdminEnabled(true);
+    setIsDemoAdmin(true);
+  }, []);
+
+  const disableDemoAdmin = useCallback(() => {
+    setDemoAdminEnabled(false);
+    setIsDemoAdmin(false);
   }, []);
 
   useEffect(() => {
@@ -193,12 +212,27 @@ export function useAuth() {
     };
   }, [userId, authVersion]);
 
+  useEffect(() => {
+    const syncAdminState = () => {
+      setIsDemoAdmin(isDemoAdminEnabled());
+      setSuspendedInfo(getSuspendedInfo(userId));
+    };
+    syncAdminState();
+    return subscribeAdminStore(syncAdminState);
+  }, [userId]);
+
   return {
     session,
     user: (session?.user ?? null) as User | null,
     userId,
     profile,
     isAdmin,
+    isDemoAdmin,
+    effectiveIsAdmin: isAdmin || isDemoAdmin,
+    enableDemoAdmin,
+    disableDemoAdmin,
+    isSuspended: Boolean(suspendedInfo),
+    suspendedInfo,
     loading,
     refreshAuth,
   };
