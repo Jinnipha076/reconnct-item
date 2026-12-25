@@ -1,26 +1,54 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { ShieldCheck, Search, Handshake, Loader2, Zap } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { ShieldCheck, Search, Handshake, Loader2, Zap, AlertCircle } from "lucide-react";
+import { Suspense, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase/client";
 import { useAuth, setLocalActiveUser } from "@/hooks/use-auth";
 
 export default function AuthPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center text-muted-foreground text-sm">
+          กำลังโหลดหน้าเข้าสู่ระบบ...
+        </div>
+      }
+    >
+      <AuthContent />
+    </Suspense>
+  );
+}
+
+function AuthContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { session } = useAuth();
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [googleError, setGoogleError] = useState<string | null>(null);
 
   useEffect(() => {
     if (session) {
       router.replace("/");
     }
   }, [session, router]);
+
+  useEffect(() => {
+    const errParam = searchParams.get("error");
+    if (errParam) {
+      const msg =
+        errParam === "missing_code"
+          ? "ไม่พบรหัสยืนยันจาก Google กรุณาลองเข้าสู่ระบบใหม่อีกครั้ง"
+          : `เข้าสู่ระบบด้วย Google ไม่สำเร็จ: ${errParam}`;
+      setGoogleError(msg);
+      toast.error(msg);
+    }
+  }, [searchParams]);
 
   // Seamless quick sign in for any email
   function loginWithLocal(targetEmail: string, name?: string) {
@@ -113,18 +141,44 @@ export default function AuthPage() {
 
   async function onGoogle() {
     setBusy(true);
+    setGoogleError(null);
     try {
+      // Pre-check Supabase Google OAuth configuration so we show a friendly message
+      // instead of redirecting to a raw JSON 400 error page.
+      const checkRes = await fetch("/api/auth/google-status", { cache: "no-store" });
+      if (checkRes.ok) {
+        const status = (await checkRes.json()) as { ready: boolean; reason?: string };
+        if (!status.ready) {
+          const msg =
+            status.reason === "missing_oauth_secret"
+              ? "ยังไม่ได้ใส่ Google Client ID / Client Secret ใน Supabase Dashboard (Authentication → Providers → Google)"
+              : status.reason === "provider_disabled"
+                ? "ยังไม่ได้เปิดใช้งาน Google Login ใน Supabase Dashboard"
+                : "ระบบ Google Login ยังตั้งค่าไม่ครบใน Supabase กรุณาใช้อีเมลเข้าสู่ระบบก่อน";
+          setGoogleError(msg);
+          toast.error("Google Login ยังตั้งค่าไม่ครบใน Supabase");
+          setBusy(false);
+          return;
+        }
+      }
+
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: typeof window !== "undefined" ? window.location.origin : undefined,
+          redirectTo: `${window.location.origin}/auth/callback`,
+          queryParams: {
+            prompt: "select_account",
+          },
         },
       });
       if (error) throw error;
-    } catch {
-      // Fallback: seamless mock Google signin
-      loginWithLocal("google.user@gmail.com", "ผู้ใช้ Google");
-    } finally {
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "เข้าสู่ระบบด้วย Google ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง";
+      setGoogleError(msg);
+      toast.error(msg);
       setBusy(false);
     }
   }
@@ -208,6 +262,13 @@ export default function AuthPage() {
           <GoogleMark />
           ดำเนินการต่อด้วย Google
         </button>
+
+        {googleError && (
+          <div className="mt-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 flex items-start gap-2 text-[12px] text-amber-800 dark:text-amber-300 leading-relaxed">
+            <AlertCircle className="size-4 shrink-0 mt-0.5" />
+            <span>{googleError}</span>
+          </div>
+        )}
 
         <button
           type="button"
